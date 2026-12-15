@@ -1,0 +1,21 @@
+# Optional: PostgreSQL in Docker instead of a local install.
+#   docker compose up -d db
+# then set DATABASE_URL=postgresql+psycopg://studio:studio@localhost:5433/integration_studio
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: studio
+      POSTGRES_PASSWORD: studio   # local development only
+      POSTGRES_DB: integration_studio
+    ports:
+      - "127.0.0.1:5433:5432"     # bound to localhost only
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U studio"]
+      interval: 5s
+      retries: 10
+
+volumes:
+  pgdata:
