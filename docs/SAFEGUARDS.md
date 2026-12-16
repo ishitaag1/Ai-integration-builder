@@ -11,8 +11,8 @@ not covered yet. "Tested" means an automated test in `backend/tests/` exercises 
 | No hardcoded API keys | A secret scan of generated code, docs and `.env.example` (private keys, AWS, GitHub, Slack, `sk-` keys, Google keys, JWTs, bearer tokens, secret-looking assignments). Any hit stops the pipeline. | `validation/secrets_scan.py` | Yes |
 | No secrets in logs | Redaction by field name (`api_key`, `x-api-key`, `accessToken`, `client_secret`, `password`, `sessionid`…) and by value pattern, applied to the audit log, stored errors, AI evidence and sandbox logs. The sandbox also checks that the credential never appears in output. | `security/redaction.py`, `sandbox/verify.py` | Yes (catches secrets; leaves values like `passed` and `author` alone) |
 | Static analysis of generated code | Six checks: syntax, policy rules `POL001`–`POL010`, secret scan, template integrity, ruff lint with security rules, ruff format | `validation/` | Yes; each rule has a planted-problem test |
-| Isolated Docker execution | `--read-only`, `--cap-drop ALL`, `no-new-privileges`, non-root UID 10001, 512 MB memory with no extra swap, 1 CPU, 128 processes, a 64 MB `noexec` tmpfs, time limits; containers are cleaned up | `sandbox/docker_runner.py` | Flag tests pass; **the real Docker tests have not run here** (Docker Desktop not running) |
-| Network restrictions in the sandbox | Code runs on an `--internal` Docker network that can reach only the mock API container: no internet, no host. The credential is a random fake value. | `sandbox/docker_runner.py`, `sandbox/mock_server.py` | Same as above |
+| Isolated Docker execution | `--read-only`, `--cap-drop ALL`, `no-new-privileges`, non-root UID 10001, 512 MB memory with no extra swap, 1 CPU, 128 processes, a 64 MB `noexec` tmpfs, time limits; containers are cleaned up | `sandbox/docker_runner.py` | Yes, in real Docker 29.10.1: the reference package passes, the container cannot reach the internet or host and cannot write outside its tmpfs, and runaway code is killed |
+| Network restrictions in the sandbox | Code runs on an `--internal` Docker network that can reach only the mock API container: no internet, no host. The credential is a random fake value. | `sandbox/docker_runner.py`, `sandbox/mock_server.py` | Yes, in real Docker (same tests) |
 | API rate limiting | Per-client sliding windows: analysis 10/min, AI planning and generation 5/min, validation 10/min, sandbox tests 5/min, deployment actions 20/min, AI connectivity test 5/min. Each returns 429 with `Retry-After`. The generated client honours 429 and `Retry-After` too. | `security/rate_limit.py`, `api/*` | Yes |
 | Read-only by default | Read-only is locked on in the configuration; plans may use only GET endpoints; policy rule `POL009` rejects non-GET calls; the sandbox checks that only GETs were made | `planning/`, `validation/policy.py`, `sandbox/verify.py` | Yes |
 | No silent AI assumptions | Every plan item is marked `documented` or `inferred`; inferences must name an assumption; every assumption must be accepted by a person; unsupported categories are reported, not filled in; endpoints, params and fields are checked against the spec | `planning/` | Yes |
@@ -26,8 +26,6 @@ not covered yet. "Tested" means an automated test in `backend/tests/` exercises 
 - **No real authentication.** The person acting comes from the `X-Actor` header, so the
   two-person rule can be bypassed by anyone who can call the API. A real deployment needs
   a login (OIDC/SSO) and roles.
-- **Docker isolation has not run on this machine.** The hardening flags are unit-tested;
-  the container tests are skipped until Docker Desktop runs (`pytest -m docker`).
 - **Rate limits and stage workers live in one process.** Several API instances would need
   a shared store (for example Redis) and a job queue.
 - **The release registry is a local folder.** Production would use signed artifacts in

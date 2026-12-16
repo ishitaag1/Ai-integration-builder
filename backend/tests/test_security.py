@@ -183,3 +183,31 @@ def test_audit_entries_are_redacted_and_immutable(session):
     with pytest.raises(AuditLogImmutableError):
         session.commit()
     session.rollback()
+
+
+def test_blank_keys_from_env_file_count_as_unset(tmp_path):
+    """`KEY=` lines copied from .env.example must read as "not set", not as empty secrets."""
+    from app.config import Settings
+
+    env = tmp_path / ".env"
+    env.write_text(
+        "CREDENTIAL_ENCRYPTION_KEY=\nANTHROPIC_API_KEY=  \nOPENAI_API_KEY=\nOPENAI_MODEL=\n",
+        encoding="utf-8",
+    )
+    s = Settings(_env_file=env)
+    assert s.credential_encryption_key is None
+    assert s.anthropic_api_key is None
+    assert s.openai_api_key is None
+    assert s.openai_model is None
+
+
+def test_encrypt_with_blank_key_reports_not_configured(monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", "")
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(CredentialEncryptionNotConfigured):
+            encrypt_secret("value-123456")
+    finally:
+        get_settings.cache_clear()

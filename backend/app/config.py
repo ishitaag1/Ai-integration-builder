@@ -6,9 +6,10 @@ printed by ``repr()`` or accidentally serialised into logs or API responses.
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -48,7 +49,27 @@ class Settings(BaseSettings):
     # by the backend; each release is an immutable bundle with a hash manifest.
     release_dir: str = "var/releases"
 
+    @field_validator(
+        "credential_encryption_key",
+        "anthropic_api_key",
+        "openai_api_key",
+        "openai_model",
+        mode="before",
+    )
+    @classmethod
+    def _blank_means_unset(cls, value):
+        # `KEY=` copied from .env.example means "not set", not an empty secret.
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+
+# Unit tests set this so a developer's backend/.env cannot change their results.
+IGNORE_DOTENV = "STUDIO_IGNORE_DOTENV"
+
 
 @lru_cache
 def get_settings() -> Settings:
+    if os.environ.get(IGNORE_DOTENV) == "1":
+        return Settings(_env_file=None)
     return Settings()

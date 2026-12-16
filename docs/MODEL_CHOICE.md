@@ -34,9 +34,23 @@ tokens, cached tokens, latency and the request id. They appear on each run's sta
   setting `ANTHROPIC_MODEL`: the checks stay the same, so a weaker plan fails checks
   instead of reaching code.
 
+## First live run (GPT only, 2026-12-16)
+
+One Calendly run with `gpt-6-luna` (Claude was not configured), users and usage:
+
+| Stage | Result |
+|---|---|
+| Planning | Plan v1 accepted after **one repair**: the first answer reused a step id and a config key, which the grounding checks rejected. 2 calls, 46.2k input / 4.7k output tokens, 40 s. The plan marked usage as an inferred proxy (scheduled events), recorded "no usage metric documented" as a gap, and raised 2 assumptions. |
+| Code generation | Both modules accepted after **one repair each**: the first answers imported the package in tests in a form Stage 4 rejected but Stage 5 allows. 4 calls, 38.4k input / 6.6k output tokens, 49 s. |
+| Static validation | Passed, 0 errors, 0 warnings |
+| Sandbox (real Docker) | All 6 jobs passed on the first run: 25 unit tests (+1 template test skipped as not applicable), both categories, 429/401/500. No AI correction needed. |
+
+The import repair came from Stage 4 being stricter than Stage 5 and from a prompt that
+did not say which import form to use. Both are fixed: Stage 4 now applies Stage 5's rules,
+and the prompt names the forms. One run is an anecdote, not a benchmark.
+
 ## Comparing Claude and GPT
-No live model run has happened in this environment yet (no credentials were
-configured), so **there are no comparison results here**. To produce them:
+There is no Claude run yet, so **no comparison**. To produce one:
 
 1. Set both providers' credentials in `backend/.env` and restart the backend.
 2. Run the same integration once per provider. Choose the provider in the UI (the

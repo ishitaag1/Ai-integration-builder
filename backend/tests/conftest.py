@@ -5,6 +5,8 @@ import os
 # Isolate tests from any developer .env values.
 os.environ["DATABASE_URL"] = "sqlite://"
 os.environ["ENVIRONMENT"] = "test"
+# Ignore backend/.env except in live tests (see _dotenv_only_for_live_tests).
+os.environ["STUDIO_IGNORE_DOTENV"] = "1"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -97,3 +99,15 @@ def _release_registry(tmp_path, monkeypatch):
     root = tmp_path / "releases"
     monkeypatch.setattr(registry, "release_root", lambda: root)
     return root
+
+
+@pytest.fixture(autouse=True)
+def _dotenv_only_for_live_tests(request, monkeypatch):
+    """Unit tests never read backend/.env; tests marked `network` use it for credentials."""
+    from app.config import get_settings
+
+    if request.node.get_closest_marker("network"):
+        monkeypatch.delenv("STUDIO_IGNORE_DOTENV", raising=False)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()

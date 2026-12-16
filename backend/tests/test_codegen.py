@@ -172,6 +172,51 @@ def test_test_code_checks():
     assert "import of 'socket' is not allowed" in _problems(data)
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"import {PKG}",
+        f"import {PKG}.users",
+        f"import {PKG}.users as users_module",
+        f"from {PKG}.errors import ApiError",
+    ],
+)
+def test_tests_may_import_package_by_absolute_name(line):
+    """Stage 4 accepts what Stage 5's POL001 accepts (seen with a live model run)."""
+    data = reference_module("users")
+    data["test_code"] = data["test_code"].replace("import pytest", f"import pytest\n{line}", 1)
+    _validate(data, "users")
+
+
+@pytest.mark.parametrize(
+    ("code_key", "line", "expected"),
+    [
+        ("test_code", f"import {PKG}.secrets", f"import of '{PKG}.secrets' is not allowed"),
+        ("test_code", f"from {PKG}.usage import x", f"import from '{PKG}.usage' is not allowed"),
+        (
+            "module_code",
+            f"from {PKG}.client import ApiClient",
+            "use relative imports such as 'from .client import ApiClient'",
+        ),
+        ("module_code", f"import {PKG}", f"import of '{PKG}' is not allowed"),
+    ],
+)
+def test_package_import_rules_match_stage_5(code_key, line, expected):
+    data = reference_module("users")
+    data[code_key] = data[code_key].replace(
+        "from typing import Any" if code_key == "module_code" else "import pytest",
+        ("from typing import Any" if code_key == "module_code" else "import pytest") + "\n" + line,
+        1,
+    )
+    assert expected in _problems(data)
+
+
+def test_import_error_says_which_form_to_use():
+    data = reference_module("users")
+    data["test_code"] = data["test_code"].replace("import pytest", "import pytest\nimport os", 1)
+    assert f"in tests use 'from {PKG}.<module> import name'" in _problems(data)
+
+
 def test_module_prompt_contains_plan_and_package_api():
     plan = reference_plan()
     system, user = build_module_prompt(

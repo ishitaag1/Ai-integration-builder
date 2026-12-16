@@ -90,14 +90,34 @@ def _parse(code: str, label: str, problems: list[str]) -> ast.Module | None:
 def _check_imports(
     tree: ast.Module, label: str, ctx: ModuleContext, *, tests: bool, problems: list[str]
 ) -> None:
+    # Same rules as Stage 5's POL001 (app/validation/policy.py), so code accepted here is
+    # not rejected later: tests import package code by absolute name, the module itself
+    # imports package code relatively.
     allowed = STDLIB_ALLOWED | (TEST_EXTRA_ALLOWED if tests else set())
+    package_subs = PACKAGE_MODULES | ({ctx.category.category} if tests else set())
+    how = (
+        f"in tests use 'from {ctx.package}.<module> import name' with <module> one of "
+        f"{sorted(package_subs)}"
+        if tests
+        else f"use relative imports such as 'from .client import ApiClient' "
+        f"(modules: {sorted(PACKAGE_MODULES)})"
+    )
+
+    def package_ok(module: str) -> bool:
+        parts = module.split(".")
+        return (
+            tests
+            and parts[0] == ctx.package
+            and (len(parts) == 1 or (len(parts) == 2 and parts[1] in package_subs))
+        )
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name not in allowed:
+                if alias.name not in allowed and not package_ok(alias.name):
                     problems.append(
                         f"{label} line {node.lineno}: import of '{alias.name}' is not "
-                        f"allowed; use the package modules {sorted(PACKAGE_MODULES)}."
+                        f"allowed; {how}."
                     )
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
@@ -114,11 +134,9 @@ def _check_imports(
                         f"'{'.' * node.level}{module}' is not allowed."
                     )
             elif module.split(".")[0] == ctx.package:
-                sub = module.split(".")[1] if "." in module else None
-                allowed_subs = PACKAGE_MODULES | ({ctx.category.category} if tests else set())
-                if sub is not None and sub not in allowed_subs:
+                if not package_ok(module):
                     problems.append(
-                        f"{label} line {node.lineno}: '{module}' is not a module of the package."
+                        f"{label} line {node.lineno}: import from '{module}' is not allowed; {how}."
                     )
             elif module not in allowed:
                 problems.append(
@@ -222,10 +240,14 @@ Code rules:
   in plan order, read with get_path(record, source_field) (None when absent).
 - Do not add behaviour the plan does not describe (no extra endpoints, parameters, filters
   or fields). Mention inferred items and their assumption ids in the module docstring.
-- Use only the standard library and the package modules shown. Log with
+- Use only the standard library and the package modules shown. In the module, import
+  package code relatively (from .client import ApiClient). Log with
   get_logger(__name__); never log record contents or credentials.
 - Readable, typed, documented code; Python 3.11; line length 100.
 Test rules:
+- Import package code by absolute name, one module per import:
+  from <package>.<module> import name (for example the function under test from
+  <package>.<category>). The only relative import allowed in tests is from .conftest.
 - Use the fixtures client, settings and fake_api from tests/conftest.py. Queue responses
   with fake_api.add(endpoint_id, body, path_params=..., params=...); build bodies that match
   the documented result fields. No network access, no real credentials.

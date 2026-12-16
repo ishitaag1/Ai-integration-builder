@@ -15,7 +15,7 @@ Docs: [Architecture](docs/ARCHITECTURE.md) · [Safeguards](docs/SAFEGUARDS.md) �
 | 3 | AI provider layer (Claude / GPT) | Done (live call needs credentials) |
 | 4 | Planning and code generation (Stages 3–4) | Done (tested with scripted AI output; live run needs credentials) |
 | 5 | Static validation (Stage 5) | Done |
-| 6 | Docker sandbox and fix loop (Stages 6–7) | Built; real Docker run pending (Docker Desktop not running yet) |
+| 6 | Docker sandbox and fix loop (Stages 6–7) | Done (real Docker tests pass) |
 | 7 | Approval, deployment, rollback | Done (publishes to a local release registry) |
 | 8 | Frontend (Next.js dashboard, all seven screens) | Done (checked in the browser; AI and Docker screens need credentials and Docker for live runs) |
 | 9 | End-to-end run and docs | Done up to the credential and Docker limits (see below) |
