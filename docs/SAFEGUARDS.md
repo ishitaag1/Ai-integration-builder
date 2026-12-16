@@ -1,5 +1,43 @@
 # Safeguards
 
+## Should customers run it in a sandbox first, then production?
+
+**Yes, and the product should make that the only route, not a recommendation.** The
+customer should not have to act as a developer. The platform generates, checks, runs and
+releases the code. The customer makes the decisions only they can make: what the data
+means, which credential to grant, and whether to go live.
+
+Every integration goes through these gates in order. A failed gate stops it, and
+nothing skips a gate.
+
+| # | Gate | What it proves | Who decides | Status |
+|---|---|---|---|---|
+| 1 | **Plan review** | The AI's interpretation is right: which documented endpoints and fields are used, and what was inferred (for example "usage" = scheduled events) | Customer accepts every assumption | Built |
+| 2 | **Static checks** | No secrets, no unexpected imports, network, file or process access, only GET calls, template files untouched | Automatic | Built |
+| 3 | **Mock sandbox** | The code works: correct endpoints, auth on every call, every page fetched, correct fields and values, handles 429, 401 and 500, never leaks the credential. Runs in an isolated container with no internet and a fake credential. | Automatic | Built (real Docker) |
+| 4 | **Vendor sandbox or read-only live check** | The code works against the real API, not just its documentation: real field shapes, real pagination, the credential's real scopes. Uses the vendor's sandbox where one exists, otherwise a read-only production credential with a small page limit. Same container, with network allowed only to the vendor's API host. Results are compared with the mock run. | Customer supplies the credential | **Not built.** Readiness shows "tested against a mock only" as a warning. This is the next thing to build. |
+| 5 | **Approval** | A second person has seen exactly what will run: endpoints, data fields (likely personal data flagged), network destinations and credentials | A different person from the requester | Built |
+| 6 | **Production, staged** | A first production run should be limited (page cap, dry run that stores nothing), compared with the sandbox run, then scheduled. Pause automatically on repeated errors, and roll back with one click. | Customer turns on the schedule | Rollback built; staged first run, scheduling and auto-pause **not built** |
+
+**Why every step is needed:**
+- **The mock (3) can't catch documentation that is wrong.** It is built from the
+  documentation, so it can only prove the code matches the docs.
+- **The live check (4) can't run safely before the mock (3) passes.** Real credentials
+  should never meet code that hasn't been checked.
+- **Approval (5) is how a non-developer customer controls the change.** They read a plain
+  permission summary, not code.
+
+**Rules for the credentials customers give us:**
+- **Least privilege:** read-only, with the narrowest scopes the vendor offers. The plan
+  shows the scopes when the docs list them, and says so when they don't (Calendly's
+  don't).
+- **Never in generated code or in a release:** credentials are supplied at run time and
+  stored encrypted.
+- **Separate credentials for each stage.** A sandbox credential never becomes the
+  production one.
+
+## Requirement checklist
+
 How each security requirement in the brief is met, where the code lives, and what is
 not covered yet. "Tested" means an automated test in `backend/tests/` exercises it.
 

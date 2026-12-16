@@ -4,7 +4,7 @@ Turns an API documentation URL into a reviewed, tested, approved integration cod
 Calendly is the reference example.
 
 Docs: [Architecture](docs/ARCHITECTURE.md) · [Safeguards](docs/SAFEGUARDS.md) ·
-[Model choice](docs/MODEL_CHOICE.md)
+[Model choice](docs/MODEL_CHOICE.md) · [Design (screens)](docs/DESIGN.md)
 
 ## Status
 
