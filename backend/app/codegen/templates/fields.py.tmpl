@@ -1,0 +1,29 @@
+"""Reading values out of JSON responses by dotted path (e.g. ``"user.email"``)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .errors import ResponseFormatError
+
+_MISSING = object()
+
+
+def get_path(data: Any, path: str, default: Any = None) -> Any:
+    """Value at ``path`` or ``default`` when any part is missing or null."""
+    current = data
+    for part in path.split("."):
+        if not isinstance(current, dict) or part not in current:
+            return default
+        current = current[part]
+        if current is None:
+            return default
+    return current
+
+
+def require_path(data: Any, path: str, *, context: str = "response") -> Any:
+    """Value at ``path``; raises ``ResponseFormatError`` when it is missing."""
+    value = get_path(data, path, _MISSING)
+    if value is _MISSING:
+        raise ResponseFormatError(f"Field '{path}' is missing from the {context}.")
+    return value

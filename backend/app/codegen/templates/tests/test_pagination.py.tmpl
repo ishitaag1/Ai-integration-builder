@@ -1,0 +1,107 @@
+"""Pagination for every paginated endpoint in the plan, using its documented field names."""
+
+from __future__ import annotations
+
+import pytest
+
+from __PACKAGE__ import spec_data
+from __PACKAGE__.errors import PaginationError, ResponseFormatError
+from __PACKAGE__.pagination import paginate
+
+from .conftest import set_path
+
+PAGINATED = sorted(eid for eid, ep in spec_data.ENDPOINTS.items() if ep["pagination"])
+
+
+def _args(endpoint_id):
+    endpoint = spec_data.ENDPOINTS[endpoint_id]
+    path_params = {name: "value-1" for name in endpoint["path_params"]}
+    params = {name: "required-value" for name in endpoint["required_query_params"]}
+    return path_params, params
+
+
+def _page(pagination, items, *, next_token=None, next_url=None):
+    body: dict = {}
+    if pagination.get("items_field"):
+        set_path(body, pagination["items_field"], items)
+    if pagination.get("next_token_field"):
+        set_path(body, pagination["next_token_field"], next_token)
+    if pagination.get("next_url_field"):
+        set_path(body, pagination["next_url_field"], next_url)
+    return body
+
+
+@pytest.mark.skipif(not PAGINATED, reason="no paginated endpoints in the plan")
+@pytest.mark.parametrize("endpoint_id", PAGINATED)
+def test_collects_all_pages(client, fake_api, endpoint_id):
+    pagination = spec_data.ENDPOINTS[endpoint_id]["pagination"]
+    path_params, params = _args(endpoint_id)
+    size = pagination.get("size_max") or 2
+    style = pagination["style"]
+    if style == "cursor" and pagination.get("next_token_field"):
+        fake_api.add(
+            endpoint_id, _page(pagination, [{"n": 1}], next_token="tok-2"), path_params=path_params
+        )
+        fake_api.add(
+            endpoint_id,
+            _page(pagination, [{"n": 2}]),
+            path_params=path_params,
+            params={pagination["token_param"]: "tok-2"},
+        )
+    elif style == "cursor":
+        next_url = spec_data.BASE_URL + "/next-page-1"
+        fake_api.add(
+            endpoint_id, _page(pagination, [{"n": 1}], next_url=next_url), path_params=path_params
+        )
+        fake_api.routes.append(
+            {
+                "endpoint_id": endpoint_id,
+                "path": "/next-page-1",
+                "pattern": False,
+                "params": {},
+                "status": 200,
+                "body": _page(pagination, [{"n": 2}]),
+                "headers": {},
+                "used": False,
+            }
+        )
+    elif style in ("page", "offset"):
+        fake_api.add(endpoint_id, _page(pagination, [{"n": 1}] * size), path_params=path_params)
+        fake_api.add(endpoint_id, _page(pagination, [{"n": 2}]), path_params=path_params)
+    else:
+        pytest.skip(f"style {style} covered by integration tests")
+
+    records = list(paginate(client, endpoint_id, path_params=path_params, params=params))
+    assert [r["n"] for r in records][-1] == 2
+    assert fake_api.unmatched == []
+    if pagination.get("size_param") and pagination.get("size_max"):
+        assert fake_api.query(0)[pagination["size_param"]] == str(pagination["size_max"])
+
+
+@pytest.mark.skipif(not PAGINATED, reason="no paginated endpoints in the plan")
+def test_repeated_cursor_is_detected(client, fake_api):
+    candidates = [
+        e for e in PAGINATED if spec_data.ENDPOINTS[e]["pagination"].get("next_token_field")
+    ]
+    if not candidates:
+        pytest.skip("no token-based pagination")
+    endpoint_id = candidates[0]
+    pagination = spec_data.ENDPOINTS[endpoint_id]["pagination"]
+    path_params, params = _args(endpoint_id)
+    for _ in range(3):
+        fake_api.add(
+            endpoint_id, _page(pagination, [{"n": 1}], next_token="same"), path_params=path_params
+        )
+    with pytest.raises(PaginationError):
+        list(paginate(client, endpoint_id, path_params=path_params, params=params))
+
+
+@pytest.mark.skipif(not PAGINATED, reason="no paginated endpoints in the plan")
+def test_missing_items_field_is_a_format_error(client, fake_api):
+    endpoint_id = PAGINATED[0]
+    if not spec_data.ENDPOINTS[endpoint_id]["pagination"].get("items_field"):
+        pytest.skip("items are the whole body")
+    path_params, params = _args(endpoint_id)
+    fake_api.add(endpoint_id, {"unexpected": []}, path_params=path_params)
+    with pytest.raises(ResponseFormatError):
+        list(paginate(client, endpoint_id, path_params=path_params, params=params))

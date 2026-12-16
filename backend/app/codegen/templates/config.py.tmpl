@@ -1,0 +1,82 @@
+"""Configuration from environment variables.
+
+Credentials are read from the environment only, kept out of ``repr`` and never logged.
+General settings (all optional):
+
+- ``INTEGRATION_BASE_URL``: override the documented base URL (e.g. a mock server in tests)
+- ``INTEGRATION_TIMEOUT_SECONDS`` (default 30), ``INTEGRATION_MAX_RETRIES`` (default 3)
+- ``INTEGRATION_PAGE_SIZE``: page size to request (default: the documented maximum)
+- ``INTEGRATION_MAX_PAGES`` (default 1000): safety limit per paginated call
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+
+from . import spec_data
+from .errors import ConfigurationError
+
+
+def _number(environ: Mapping[str, str], name: str, default: float, cast=float):
+    raw = environ.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        value = cast(raw)
+    except ValueError:
+        raise ConfigurationError(f"{name} must be a number.") from None
+    if value <= 0:
+        raise ConfigurationError(f"{name} must be positive.")
+    return value
+
+
+@dataclass(frozen=True)
+class Settings:
+    base_url: str
+    values: Mapping[str, str] = field(default_factory=dict)
+    secrets: Mapping[str, str] = field(default_factory=dict, repr=False)
+    timeout_seconds: float = 30.0
+    max_retries: int = 3
+    page_size: int | None = None
+    max_pages: int = 1000
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
+        env = os.environ if environ is None else environ
+        values: dict[str, str] = {}
+        secrets: dict[str, str] = {}
+        missing: list[str] = []
+        for key in spec_data.CONFIG_KEYS:
+            raw = (env.get(key["name"]) or "").strip()
+            if not raw:
+                if key["required"]:
+                    missing.append(key["name"])
+                continue
+            (secrets if key["secret"] else values)[key["name"]] = raw
+        if missing:
+            raise ConfigurationError(
+                "Missing required environment variables: " + ", ".join(sorted(missing))
+            )
+        page_size = env.get("INTEGRATION_PAGE_SIZE")
+        return cls(
+            base_url=(env.get("INTEGRATION_BASE_URL") or spec_data.BASE_URL).rstrip("/"),
+            values=values,
+            secrets=secrets,
+            timeout_seconds=_number(env, "INTEGRATION_TIMEOUT_SECONDS", 30.0),
+            max_retries=int(_number(env, "INTEGRATION_MAX_RETRIES", 3, int)),
+            page_size=int(_number(env, "INTEGRATION_PAGE_SIZE", 1, int)) if page_size else None,
+            max_pages=int(_number(env, "INTEGRATION_MAX_PAGES", 1000, int)),
+        )
+
+    def value(self, name: str) -> str:
+        """A non-secret configuration value (e.g. an account id) by key name."""
+        if name in self.values:
+            return self.values[name]
+        raise ConfigurationError(f"Configuration value {name} is not set.")
+
+    def secret(self, name: str) -> str:
+        if name in self.secrets:
+            return self.secrets[name]
+        raise ConfigurationError(f"Secret {name} is not set.")

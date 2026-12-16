@@ -12,7 +12,7 @@ from app.api.deps import Actor, get_actor, get_fetcher
 from app.db import get_session
 from app.docs.discovery import Fetcher
 from app.models import ApiSpecVersion, DocumentSource, Integration, PipelineRun
-from app.models.enums import IntegrationStatus
+from app.models.enums import IntegrationStatus, RunKind
 from app.pipeline.analysis import (
     AnalysisAlreadyRunning,
     IntegrationNotFound,
@@ -86,7 +86,7 @@ def analysis_status(integration_id: uuid.UUID, session: Session = Depends(get_se
     integration = _integration_or_404(session, integration_id)
     run = session.scalar(
         select(PipelineRun)
-        .where(PipelineRun.integration_id == integration_id)
+        .where(PipelineRun.integration_id == integration_id, PipelineRun.kind == RunKind.ANALYSIS)
         .order_by(PipelineRun.started_at.desc())
         .limit(1)
     )

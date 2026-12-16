@@ -5,6 +5,7 @@ Overview of the lifecycle these tables record:
     Integration ─┬─ DocumentSource*      (Stage 1 raw inputs, content-hashed)
                  ├─ ApiSpecVersion*      (Stage 2 structured spec + documented gaps)
                  ├─ IntegrationConfig    (user's data selection / auth choice)
+                 ├─ IntegrationPlan*     (Stage 3 plan; a person approves it before codegen)
                  ├─ PipelineRun* ── StageRun*   (every AI/tool stage, inputs and outputs)
                  │        └─ GeneratedArtifact* ── ValidationResult*, TestRun*
                  ├─ Credential*          (encrypted at rest, only last4 ever readable)
@@ -39,6 +40,8 @@ from app.models.enums import (
     DocSourceKind,
     IntegrationStatus,
     PipelineStage,
+    PlanStatus,
+    RunKind,
     RunStatus,
 )
 
@@ -70,6 +73,9 @@ class Integration(IdMixin, TimestampMixin, Base):
         back_populates="integration", cascade="all, delete-orphan", uselist=False
     )
     runs: Mapped[list[PipelineRun]] = relationship(
+        back_populates="integration", cascade="all, delete-orphan"
+    )
+    plans: Mapped[list[IntegrationPlan]] = relationship(
         back_populates="integration", cascade="all, delete-orphan"
     )
     credentials: Mapped[list[Credential]] = relationship(
@@ -136,17 +142,55 @@ class IntegrationConfig(IdMixin, TimestampMixin, Base):
     integration: Mapped[Integration] = relationship(back_populates="config")
 
 
+class IntegrationPlan(IdMixin, Base):
+    """Stage 3 output. Immutable once written; review changes only its status fields."""
+
+    __tablename__ = "integration_plans"
+    __table_args__ = (UniqueConstraint("integration_id", "version"),)
+
+    integration_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("integrations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    spec_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("pipeline_runs.id", ondelete="SET NULL")
+    )
+    status: Mapped[PlanStatus] = mapped_column(
+        _enum(PlanStatus), default=PlanStatus.PENDING_REVIEW, nullable=False
+    )
+    plan_json: Mapped[dict] = mapped_column(JsonType, nullable=False)
+    # Inputs the plan was made for (data selection, preferred auth, reviewer feedback).
+    request_json: Mapped[dict] = mapped_column(JsonType, nullable=False, default=dict)
+    ai_provider: Mapped[str | None] = mapped_column(String(32))
+    ai_model: Mapped[str | None] = mapped_column(String(100))
+    accepted_assumptions: Mapped[list] = mapped_column(JsonType, nullable=False, default=list)
+    reviewed_by: Mapped[str | None] = mapped_column(String(200))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    integration: Mapped[Integration] = relationship(back_populates="plans")
+
+
 class PipelineRun(IdMixin, Base):
     __tablename__ = "pipeline_runs"
 
     integration_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("integrations.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    kind: Mapped[RunKind] = mapped_column(
+        _enum(RunKind), default=RunKind.ANALYSIS, nullable=False, index=True
+    )
     status: Mapped[RunStatus] = mapped_column(
         _enum(RunStatus), default=RunStatus.PENDING, nullable=False
     )
     ai_provider: Mapped[str | None] = mapped_column(String(32))
     ai_model: Mapped[str | None] = mapped_column(String(100))
+    # For validation and testing runs: the generation run whose files were checked.
+    source_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("pipeline_runs.id", ondelete="SET NULL"), index=True
+    )
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -200,6 +244,8 @@ class GeneratedArtifact(IdMixin, Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     purpose: Mapped[str | None] = mapped_column(Text)
+    generated_by: Mapped[str] = mapped_column(String(16), nullable=False, default="template")
+    plan_version: Mapped[int | None] = mapped_column(Integer)
     endpoints_used: Mapped[list] = mapped_column(JsonType, nullable=False, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     fetch_max_redirects: int = 5
 
     cors_origins: list[str] = ["http://localhost:3000"]
+    # Where approved releases are published (prototype production target). Never executed
+    # by the backend; each release is an immutable bundle with a hash manifest.
+    release_dir: str = "var/releases"
 
 
 @lru_cache

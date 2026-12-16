@@ -1,0 +1,263 @@
+"""HTTP client for the documented, approved endpoints only.
+
+Guarantees enforced here, not left to callers:
+
+- Only endpoints listed in ``spec_data.ENDPOINTS`` (the approved plan) can be called, by id.
+- Only GET requests are made: the integration is read-only.
+- Only documented query parameters are sent; required ones must be present.
+- Path parameters are URL-encoded; ``next`` links are followed only on the API's own host.
+- 429 and 5xx responses are retried with ``Retry-After`` / rate-limit headers or backoff.
+- Credentials are attached here and are never logged.
+"""
+
+from __future__ import annotations
+
+import email.utils
+import json
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import quote, urlsplit
+
+import httpx
+
+from . import spec_data
+from .auth import auth_headers_and_params, secret_values
+from .config import Settings
+from .errors import (
+    ApiError,
+    AuthenticationError,
+    BadRequestError,
+    NotFoundError,
+    PaginationError,
+    PermissionDeniedError,
+    RateLimitError,
+    ReadOnlyViolationError,
+    ResponseFormatError,
+    ServerError,
+    UndocumentedEndpointError,
+    UndocumentedParameterError,
+)
+from .logging_setup import get_logger, redact, register_secrets
+
+RETRY_STATUSES = {429, 500, 502, 503, 504}
+MAX_WAIT_SECONDS = 120.0  # never sleep longer than this for one retry
+USER_AGENT = "ai-integration-studio-generated-client/1.0"
+
+log = get_logger("client")
+
+
+@dataclass
+class ApiResponse:
+    body: Any
+    headers: httpx.Headers
+    status_code: int
+
+
+class ApiClient:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        transport: httpx.BaseTransport | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ):
+        self.settings = settings
+        self._sleep = sleep
+        register_secrets(secret_values(settings))
+        headers, self._auth_params = auth_headers_and_params(settings)
+        self._http = httpx.Client(
+            base_url=settings.base_url,
+            timeout=settings.timeout_seconds,
+            headers={"Accept": "application/json", "User-Agent": USER_AGENT, **headers},
+            transport=transport,
+            follow_redirects=False,
+        )
+
+    # ----------------------------------------------------------------- public API
+
+    def call(
+        self,
+        endpoint_id: str,
+        *,
+        path_params: Mapping[str, Any] | None = None,
+        params: Mapping[str, Any] | None = None,
+    ) -> Any:
+        """GET a documented endpoint and return the parsed JSON body."""
+        return self.request(endpoint_id, path_params=path_params, params=params).body
+
+    def request(
+        self,
+        endpoint_id: str,
+        *,
+        path_params: Mapping[str, Any] | None = None,
+        params: Mapping[str, Any] | None = None,
+    ) -> ApiResponse:
+        endpoint = endpoint_spec(endpoint_id)
+        path = _render_path(endpoint_id, endpoint, path_params or {})
+        query = _check_params(endpoint_id, endpoint, params or {})
+        return self._get(path, query, endpoint_id)
+
+    def get_url(self, url: str, endpoint_id: str) -> ApiResponse:
+        """Follow a documented ``next`` link. Only the configured API host is allowed."""
+        base, target = urlsplit(self.settings.base_url), urlsplit(url)
+        if (target.scheme, target.netloc) != (base.scheme, base.netloc):
+            raise PaginationError("Refusing to follow a next-page link to another host.")
+        return self._get(url, {}, endpoint_id)
+
+    def close(self) -> None:
+        self._http.close()
+
+    def __enter__(self) -> ApiClient:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    # ----------------------------------------------------------------- internals
+
+    def _get(self, url: str, query: dict[str, Any], endpoint_id: str) -> ApiResponse:
+        params = {**query, **self._auth_params}
+        attempt = 0
+        while True:
+            started = time.monotonic()
+            try:
+                response = self._http.get(url, params=params or None)
+            except httpx.TransportError as exc:
+                if attempt >= self.settings.max_retries:
+                    raise ServerError(
+                        f"Network error calling {endpoint_id}: {exc.__class__.__name__}",
+                        status_code=0,
+                        endpoint_id=endpoint_id,
+                    ) from exc
+                attempt += 1
+                self._sleep(_backoff(attempt))
+                continue
+            elapsed_ms = (time.monotonic() - started) * 1000
+            log.info(
+                "GET %s -> %s in %.0f ms (attempt %d)",
+                endpoint_id,
+                response.status_code,
+                elapsed_ms,
+                attempt + 1,
+            )
+            if response.status_code in RETRY_STATUSES and attempt < self.settings.max_retries:
+                wait = _retry_wait(response, attempt + 1)
+                if wait is None or wait > MAX_WAIT_SECONDS:
+                    _raise_for_status(response, endpoint_id)
+                attempt += 1
+                log.warning(
+                    "Retrying %s in %.1f s (status %s)", endpoint_id, wait, response.status_code
+                )
+                self._sleep(wait)
+                continue
+            _raise_for_status(response, endpoint_id)
+            try:
+                body = response.json()
+            except (json.JSONDecodeError, ValueError):
+                raise ResponseFormatError(
+                    f"{endpoint_id} returned a non-JSON response "
+                    f"({response.headers.get('content-type', 'unknown type')})."
+                ) from None
+            return ApiResponse(
+                body=body, headers=response.headers, status_code=response.status_code
+            )
+
+
+def endpoint_spec(endpoint_id: str) -> dict:
+    endpoint = spec_data.ENDPOINTS.get(endpoint_id)
+    if endpoint is None:
+        raise UndocumentedEndpointError(
+            f"Endpoint '{endpoint_id}' is not part of the approved integration plan."
+        )
+    if endpoint["method"].upper() != "GET":
+        raise ReadOnlyViolationError(
+            f"{endpoint['method']} {endpoint['path']} is not a read operation."
+        )
+    return endpoint
+
+
+def _render_path(endpoint_id: str, endpoint: dict, path_params: Mapping[str, Any]) -> str:
+    expected = set(endpoint["path_params"])
+    given = set(path_params)
+    if given - expected:
+        raise UndocumentedParameterError(
+            f"{endpoint_id}: undocumented path parameters {sorted(given - expected)}."
+        )
+    if expected - given:
+        raise UndocumentedParameterError(
+            f"{endpoint_id}: missing path parameters {sorted(expected - given)}."
+        )
+    path = endpoint["path"]
+    for name, value in path_params.items():
+        if value is None or str(value) == "":
+            raise UndocumentedParameterError(f"{endpoint_id}: path parameter '{name}' is empty.")
+        path = path.replace("{" + name + "}", quote(str(value), safe=""))
+    return path
+
+
+def _check_params(endpoint_id: str, endpoint: dict, params: Mapping[str, Any]) -> dict[str, Any]:
+    clean = {k: v for k, v in params.items() if v is not None}
+    unknown = set(clean) - set(endpoint["query_params"])
+    if unknown:
+        raise UndocumentedParameterError(
+            f"{endpoint_id}: undocumented query parameters {sorted(unknown)}; documented: "
+            f"{sorted(endpoint['query_params'])}."
+        )
+    missing = [p for p in endpoint["required_query_params"] if p not in clean]
+    if missing:
+        raise UndocumentedParameterError(f"{endpoint_id}: missing required parameters {missing}.")
+    return clean
+
+
+def _backoff(attempt: int) -> float:
+    return min(2.0 ** (attempt - 1), 30.0)
+
+
+def _retry_wait(response: httpx.Response, attempt: int) -> float | None:
+    """Seconds to wait before retrying, from Retry-After / reset headers, else backoff."""
+    retry_after = response.headers.get("Retry-After")
+    if retry_after:
+        retry_after = retry_after.strip()
+        if retry_after.isdigit():
+            return float(retry_after)
+        try:
+            when = email.utils.parsedate_to_datetime(retry_after)
+            return max(0.0, when.timestamp() - time.time())
+        except (TypeError, ValueError):
+            pass
+    for header in ("X-RateLimit-Reset", "RateLimit-Reset"):
+        raw = response.headers.get(header)
+        if raw and raw.replace(".", "", 1).isdigit():
+            value = float(raw)
+            # Large values are epoch timestamps; small ones are seconds to wait.
+            return max(0.0, value - time.time()) if value > 1_000_000_000 else value
+    return _backoff(attempt)
+
+
+def _raise_for_status(response: httpx.Response, endpoint_id: str) -> None:
+    status = response.status_code
+    if status < 400:
+        return
+    detail = redact(response.text[:300]).replace("\n", " ")
+    message = f"{endpoint_id} failed with HTTP {status}: {detail}"
+    kwargs = {"status_code": status, "endpoint_id": endpoint_id}
+    if status == 400:
+        raise BadRequestError(message, **kwargs)
+    if status == 401:
+        raise AuthenticationError(message, **kwargs)
+    if status == 403:
+        raise PermissionDeniedError(message, **kwargs)
+    if status == 404:
+        raise NotFoundError(message, **kwargs)
+    if status == 429:
+        retry_after = response.headers.get("Retry-After")
+        raise RateLimitError(
+            message,
+            retry_after=float(retry_after) if retry_after and retry_after.isdigit() else None,
+            **kwargs,
+        )
+    if status >= 500:
+        raise ServerError(message, **kwargs)
+    raise ApiError(message, **kwargs)

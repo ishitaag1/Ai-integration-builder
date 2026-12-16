@@ -1,0 +1,136 @@
+"""Client behaviour: read-only, documented parameters only, retries, errors, no leaked secrets."""
+
+from __future__ import annotations
+
+import logging
+
+import pytest
+
+from __PACKAGE__ import spec_data
+from __PACKAGE__.errors import (
+    AuthenticationError,
+    NotFoundError,
+    PaginationError,
+    PermissionDeniedError,
+    RateLimitError,
+    ServerError,
+    UndocumentedEndpointError,
+    UndocumentedParameterError,
+)
+
+from .conftest import TEST_SECRET
+
+ENDPOINT_ID = sorted(spec_data.ENDPOINTS)[0]
+ENDPOINT = spec_data.ENDPOINTS[ENDPOINT_ID]
+PATH_PARAMS = {name: "value-1" for name in ENDPOINT["path_params"]}
+REQUIRED = {name: "required-value" for name in ENDPOINT["required_query_params"]}
+
+
+def call(client):
+    return client.call(ENDPOINT_ID, path_params=PATH_PARAMS, params=REQUIRED)
+
+
+def test_sends_credential_and_returns_json(client, fake_api):
+    fake_api.add(ENDPOINT_ID, {"ok": True}, path_params=PATH_PARAMS)
+    assert call(client) == {"ok": True}
+    request = fake_api.requests[0]
+    assert request.method == "GET"
+    kind = spec_data.AUTH["kind"]
+    if kind in ("bearer", "basic"):
+        assert request.headers["Authorization"].startswith(
+            "Bearer " if kind == "bearer" else "Basic "
+        )
+    elif spec_data.AUTH["api_key_location"] == "header":
+        assert request.headers[spec_data.AUTH["api_key_name"]] == TEST_SECRET
+    else:
+        assert request.url.params[spec_data.AUTH["api_key_name"]] == TEST_SECRET
+
+
+def test_unknown_endpoint_is_refused(client, fake_api):
+    with pytest.raises(UndocumentedEndpointError):
+        client.call("not-in-the-plan")
+    assert fake_api.requests == []
+
+
+def test_undocumented_parameter_is_refused_before_sending(client, fake_api):
+    with pytest.raises(UndocumentedParameterError):
+        client.call(
+            ENDPOINT_ID,
+            path_params=PATH_PARAMS,
+            params={**REQUIRED, "definitely_not_documented": "x"},
+        )
+    assert fake_api.requests == []
+
+
+@pytest.mark.skipif(not ENDPOINT["required_query_params"], reason="no required query params")
+def test_missing_required_parameter_is_refused(client, fake_api):
+    with pytest.raises(UndocumentedParameterError):
+        client.call(ENDPOINT_ID, path_params=PATH_PARAMS, params={})
+    assert fake_api.requests == []
+
+
+def test_rate_limit_waits_for_retry_after_then_succeeds(client, fake_api):
+    fake_api.add(
+        ENDPOINT_ID,
+        {"message": "slow down"},
+        status=429,
+        path_params=PATH_PARAMS,
+        headers={"Retry-After": "3"},
+    )
+    fake_api.add(ENDPOINT_ID, {"ok": True}, path_params=PATH_PARAMS)
+    assert call(client) == {"ok": True}
+    assert fake_api.sleeps == [3.0]
+
+
+def test_rate_limit_gives_up_after_max_retries(client, fake_api):
+    for _ in range(3):
+        fake_api.add(
+            ENDPOINT_ID, {}, status=429, path_params=PATH_PARAMS, headers={"Retry-After": "1"}
+        )
+    with pytest.raises(RateLimitError):
+        call(client)
+    assert len(fake_api.requests) == 3  # first try + max_retries (2)
+
+
+def test_server_errors_are_retried_with_backoff(client, fake_api):
+    fake_api.add(ENDPOINT_ID, {}, status=503, path_params=PATH_PARAMS)
+    fake_api.add(ENDPOINT_ID, {"ok": 1}, path_params=PATH_PARAMS)
+    assert call(client) == {"ok": 1}
+    assert len(fake_api.sleeps) == 1
+
+
+def test_persistent_server_error_raises(client, fake_api):
+    for _ in range(3):
+        fake_api.add(ENDPOINT_ID, {}, status=500, path_params=PATH_PARAMS)
+    with pytest.raises(ServerError):
+        call(client)
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [(401, AuthenticationError), (403, PermissionDeniedError), (404, NotFoundError)],
+)
+def test_client_errors_are_not_retried(client, fake_api, status, error):
+    fake_api.add(ENDPOINT_ID, {"message": "no"}, status=status, path_params=PATH_PARAMS)
+    with pytest.raises(error) as exc_info:
+        call(client)
+    assert exc_info.value.status_code == status
+    assert len(fake_api.requests) == 1
+
+
+def test_secret_never_appears_in_logs_or_errors(client, fake_api, caplog):
+    fake_api.add(ENDPOINT_ID, {"echo": f"token {TEST_SECRET}"}, status=401, path_params=PATH_PARAMS)
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(AuthenticationError) as exc_info:
+        call(client)
+    assert TEST_SECRET not in str(exc_info.value)
+    assert TEST_SECRET not in caplog.text
+
+
+def test_next_links_to_other_hosts_are_refused(client):
+    with pytest.raises(PaginationError):
+        client.get_url("https://attacker.example/steal", ENDPOINT_ID)
+
+
+def test_settings_repr_hides_secrets(settings):
+    assert TEST_SECRET not in repr(settings)

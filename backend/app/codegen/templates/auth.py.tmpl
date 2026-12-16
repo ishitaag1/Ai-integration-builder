@@ -1,0 +1,35 @@
+"""Applies the documented authentication scheme to requests."""
+
+from __future__ import annotations
+
+import base64
+
+from . import spec_data
+from .config import Settings
+from .errors import ConfigurationError
+
+
+def auth_headers_and_params(settings: Settings) -> tuple[dict[str, str], dict[str, str]]:
+    """Headers and query parameters that carry the credential.
+
+    The returned values contain secrets: never log them.
+    """
+    auth = spec_data.AUTH
+    keys = auth["config_keys"]
+    kind = auth["kind"]
+    if kind == "bearer":
+        return {"Authorization": f"Bearer {settings.secret(keys[0])}"}, {}
+    if kind == "basic":
+        raw = f"{settings.secret(keys[0])}:{settings.secret(keys[1])}".encode()
+        return {"Authorization": "Basic " + base64.b64encode(raw).decode()}, {}
+    if kind == "api_key":
+        name = auth["api_key_name"]
+        if auth["api_key_location"] == "header":
+            return {name: settings.secret(keys[0])}, {}
+        return {}, {name: settings.secret(keys[0])}
+    raise ConfigurationError(f"Unsupported authentication kind: {kind}")
+
+
+def secret_values(settings: Settings) -> list[str]:
+    """Every credential value, so logging can redact them."""
+    return [v for v in settings.secrets.values() if v]

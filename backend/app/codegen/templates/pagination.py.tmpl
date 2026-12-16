@@ -1,0 +1,122 @@
+"""Pagination for documented list endpoints.
+
+The paging style, parameter names and response fields come from the documentation
+(``spec_data.ENDPOINTS[...]["pagination"]``). Paging stops when the documented "next"
+marker is absent; it never silently stops early. Loops and runaway paging raise
+``PaginationError``.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator, Mapping
+from typing import Any
+
+from .client import ApiClient, ApiResponse, endpoint_spec
+from .errors import PaginationError, ResponseFormatError
+from .fields import get_path, require_path
+
+_LINK_NEXT = re.compile(r'<([^>]+)>\s*;\s*rel="?next"?', re.IGNORECASE)
+
+
+def paginate(
+    client: ApiClient,
+    endpoint_id: str,
+    *,
+    path_params: Mapping[str, Any] | None = None,
+    params: Mapping[str, Any] | None = None,
+    max_pages: int | None = None,
+) -> Iterator[dict]:
+    """Yield every record of a paginated endpoint, across all pages."""
+    endpoint = endpoint_spec(endpoint_id)
+    pagination = endpoint.get("pagination")
+    if not pagination:
+        raise PaginationError(f"{endpoint_id} does not document pagination.")
+    limit = max_pages or client.settings.max_pages
+    query = dict(params or {})
+    size = _page_size(client, pagination)
+    if size and pagination.get("size_param"):
+        query[pagination["size_param"]] = size
+
+    style = pagination["style"]
+    page_no = 1
+    offset = 0
+    seen_markers: set[str] = set()
+    response = client.request(endpoint_id, path_params=path_params, params=query)
+    while True:
+        items = _items(response, pagination, endpoint_id)
+        yield from items
+
+        next_marker: str | None = None
+        if style == "cursor":
+            token = _field(response, pagination.get("next_token_field"))
+            next_url = _field(response, pagination.get("next_url_field"))
+            if token:
+                next_marker = f"token:{token}"
+                query[pagination["token_param"]] = token
+                follow_url = None
+            elif next_url:
+                next_marker = f"url:{next_url}"
+                follow_url = next_url
+            else:
+                return
+        elif style == "link_header":
+            match = _LINK_NEXT.search(response.headers.get("Link", ""))
+            if not match:
+                return
+            follow_url = match.group(1)
+            next_marker = f"url:{follow_url}"
+        elif style == "page":
+            if not items or (size and len(items) < size):
+                return
+            page_no += 1
+            query[pagination["page_param"]] = page_no
+            next_marker = f"page:{page_no}"
+            follow_url = None
+        elif style == "offset":
+            if not items or (size and len(items) < size):
+                return
+            offset += len(items)
+            query[pagination["offset_param"]] = offset
+            next_marker = f"offset:{offset}"
+            follow_url = None
+        else:
+            raise PaginationError(f"Unsupported pagination style '{style}'.")
+
+        if next_marker in seen_markers:
+            raise PaginationError(f"{endpoint_id}: the API returned the same page marker twice.")
+        seen_markers.add(next_marker)
+        if len(seen_markers) >= limit:
+            raise PaginationError(
+                f"{endpoint_id}: more than {limit} pages; raise INTEGRATION_MAX_PAGES if this "
+                "is expected."
+            )
+        if follow_url:
+            response = client.get_url(follow_url, endpoint_id)
+        else:
+            response = client.request(endpoint_id, path_params=path_params, params=query)
+
+
+def _page_size(client: ApiClient, pagination: Mapping[str, Any]) -> int | None:
+    size_max = pagination.get("size_max")
+    wanted = client.settings.page_size or size_max
+    if wanted and size_max:
+        wanted = min(wanted, size_max)
+    return wanted
+
+
+def _field(response: ApiResponse, path: str | None) -> Any:
+    return get_path(response.body, path) if path else None
+
+
+def _items(response: ApiResponse, pagination: Mapping[str, Any], endpoint_id: str) -> list:
+    field = pagination.get("items_field")
+    if field:
+        items = require_path(response.body, field, context=f"{endpoint_id} response")
+    else:
+        items = response.body
+    if not isinstance(items, list):
+        raise ResponseFormatError(
+            f"{endpoint_id}: expected a list in '{field or 'body'}', got {type(items).__name__}."
+        )
+    return items

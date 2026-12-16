@@ -24,7 +24,12 @@ from app.security.audit import record_audit
 router = APIRouter(prefix="/api", tags=["integrations"])
 
 _SUCCESS = {IntegrationStatus.DEPLOYED}
-_FAILED = {IntegrationStatus.FAILED}
+# Needs attention: the pipeline stopped on an error or on failed checks.
+_FAILED = {
+    IntegrationStatus.FAILED,
+    IntegrationStatus.VALIDATION_FAILED,
+    IntegrationStatus.TEST_FAILED,
+}
 
 
 @router.post("/integrations", response_model=IntegrationOut, status_code=status.HTTP_201_CREATED)

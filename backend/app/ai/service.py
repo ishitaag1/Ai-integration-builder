@@ -123,7 +123,11 @@ class StructuredGenerator:
         prompt: str,
         output_model: type[T],
         max_output_tokens: int = 16_000,
+        validation_context: object | None = None,
     ) -> StructuredResult[T]:
+        """``validation_context`` is passed to Pydantic validators (``info.context``), so
+        output can be checked against facts such as the parsed spec. Those checks take part
+        in the repair loop like any schema error."""
         assert_closed_schema(output_model)
         messages: list[dict] = [{"role": "user", "content": prompt}]
         attempts: list[AttemptRecord] = []
@@ -155,7 +159,7 @@ class StructuredGenerator:
             record.notes = raw.notes
 
             try:
-                data = output_model.model_validate(json.loads(raw.text))
+                data = output_model.model_validate(json.loads(raw.text), context=validation_context)
             except json.JSONDecodeError as exc:
                 problem = f"The output was not valid JSON ({exc.msg} at position {exc.pos})."
             except ValidationError as exc:

@@ -1,0 +1,71 @@
+"""Exceptions raised by this integration.
+
+Messages never contain credential values; response excerpts are redacted and shortened.
+"""
+
+from __future__ import annotations
+
+
+class IntegrationError(Exception):
+    """Base class for every error raised by this package."""
+
+
+class ConfigurationError(IntegrationError):
+    """Required configuration (environment variables) is missing or invalid."""
+
+
+class UndocumentedEndpointError(IntegrationError):
+    """Code asked for an endpoint that is not part of the approved plan."""
+
+
+class UndocumentedParameterError(IntegrationError):
+    """A request parameter is not documented for the endpoint."""
+
+
+class ReadOnlyViolationError(IntegrationError):
+    """Something tried to call a non-read operation. This integration is read-only."""
+
+
+class ResponseFormatError(IntegrationError):
+    """A response did not have the documented shape."""
+
+
+class PaginationError(IntegrationError):
+    """Paging could not continue safely (loop detected, page limit reached, bad next link)."""
+
+
+class ApiError(IntegrationError):
+    """The API returned an error status."""
+
+    def __init__(self, message: str, *, status_code: int, endpoint_id: str | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.endpoint_id = endpoint_id
+
+
+class BadRequestError(ApiError):
+    """400: the request was rejected as invalid."""
+
+
+class AuthenticationError(ApiError):
+    """401: the credential is missing, invalid or expired."""
+
+
+class PermissionDeniedError(ApiError):
+    """403: the credential is valid but lacks access (plan, role or scope)."""
+
+
+class NotFoundError(ApiError):
+    """404: the resource does not exist or is not visible to this credential."""
+
+
+class RateLimitError(ApiError):
+    """429: rate limited, and retries were exhausted or the wait was too long."""
+
+    def __init__(self, message: str, *, retry_after: float | None = None, **kwargs):
+        super().__init__(message, **kwargs)
+        self.retry_after = retry_after
+
+
+class ServerError(ApiError):
+    """5xx: the API failed; retries were exhausted."""

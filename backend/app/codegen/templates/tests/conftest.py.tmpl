@@ -1,0 +1,128 @@
+"""Test fixtures: an in-memory fake of the vendor API. No network access, no real secrets.
+
+``fake_api.add(endpoint_id, body, ...)`` queues one JSON response for a documented
+endpoint. Responses for the same endpoint are served in the order they were added (use
+this for pages). Unexpected requests get a 404 and are recorded in ``fake_api.unmatched``.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+import pytest
+
+from __PACKAGE__ import spec_data
+from __PACKAGE__.client import ApiClient
+from __PACKAGE__.config import Settings
+
+TEST_SECRET = "test-secret-value-0123456789"
+
+
+class FakeApi:
+    def __init__(self) -> None:
+        self.routes: list[dict[str, Any]] = []
+        self.requests: list[httpx.Request] = []
+        self.unmatched: list[httpx.Request] = []
+        self.sleeps: list[float] = []
+
+    def add(
+        self,
+        endpoint_id: str,
+        body: Any,
+        *,
+        status: int = 200,
+        path_params: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        """Queue a response. ``params`` (optional) must be a subset of the request query."""
+        endpoint = spec_data.ENDPOINTS[endpoint_id]
+        path = endpoint["path"]
+        for name, value in (path_params or {}).items():
+            path = path.replace("{" + name + "}", quote(str(value), safe=""))
+        self.routes.append(
+            {
+                "endpoint_id": endpoint_id,
+                "path": path,
+                "pattern": "{" in path,
+                "params": {k: str(v) for k, v in (params or {}).items()},
+                "status": status,
+                "body": body,
+                "headers": headers or {},
+                "used": False,
+            }
+        )
+
+    def _matches(self, route: dict[str, Any], request: httpx.Request) -> bool:
+        if route["used"]:
+            return False
+        if route["pattern"]:
+            prefix, _, suffix = route["path"].partition("{")
+            suffix = suffix.split("}", 1)[1] if "}" in suffix else ""
+            path_ok = request.url.path.startswith(prefix) and request.url.path.endswith(suffix)
+        else:
+            path_ok = request.url.path == route["path"]
+        query = dict(request.url.params)
+        return path_ok and all(query.get(k) == v for k, v in route["params"].items())
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        for route in self.routes:
+            if self._matches(route, request):
+                route["used"] = True
+                return httpx.Response(
+                    route["status"],
+                    content=json.dumps(route["body"]).encode(),
+                    headers={"content-type": "application/json", **route["headers"]},
+                )
+        self.unmatched.append(request)
+        return httpx.Response(404, json={"message": "no fake response registered"})
+
+    def query(self, index: int) -> dict[str, str]:
+        return dict(self.requests[index].url.params)
+
+
+def make_settings(**overrides: Any) -> Settings:
+    values = {
+        k["name"]: f"test-{k['name'].lower()}" for k in spec_data.CONFIG_KEYS if not k["secret"]
+    }
+    secrets = {k["name"]: TEST_SECRET for k in spec_data.CONFIG_KEYS if k["secret"]}
+    options = {
+        "base_url": spec_data.BASE_URL,
+        "values": values,
+        "secrets": secrets,
+        "max_retries": 2,
+        **overrides,
+    }
+    return Settings(**options)
+
+
+@pytest.fixture()
+def settings() -> Settings:
+    return make_settings()
+
+
+@pytest.fixture()
+def fake_api() -> FakeApi:
+    return FakeApi()
+
+
+@pytest.fixture()
+def client(fake_api: FakeApi, settings: Settings) -> ApiClient:
+    with ApiClient(
+        settings, transport=httpx.MockTransport(fake_api.handler), sleep=fake_api.sleeps.append
+    ) as api_client:
+        yield api_client
+
+
+def set_path(target: dict, path: str, value: Any) -> dict:
+    """Build nested dicts from a dotted path: set_path({}, "a.b", 1) -> {"a": {"b": 1}}."""
+    node = target
+    parts = path.split(".")
+    for part in parts[:-1]:
+        node = node.setdefault(part, {})
+    node[parts[-1]] = value
+    return target

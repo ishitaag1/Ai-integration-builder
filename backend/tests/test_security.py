@@ -18,6 +18,7 @@ from app.security.redaction import (
     REDACTED,
     RedactingFilter,
     forget_secret,
+    is_sensitive_key,
     redact_data,
     redact_text,
     register_secret,
@@ -83,6 +84,37 @@ def test_redact_data_nested():
     assert out["items"][0]["api_key"] == REDACTED
     assert JWT not in out["items"][1]["note"]
     assert out["empty_token"] is None
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "password",
+        "Password",
+        "x-api-key",
+        "api_key",
+        "apiKey",
+        "accessToken",
+        "client_secret",
+        "Authorization",
+        "sessionid",
+        "Cookie",
+        "refresh_token",
+        "PRIVATE_KEY",
+        "CALENDLY_ACCESS_TOKEN",
+        "db_passwd",
+        "X-Auth-Token",
+        "credentials",
+    ],
+)
+def test_sensitive_keys_are_detected(key):
+    assert is_sensitive_key(key)
+
+
+@pytest.mark.parametrize("key", ["passed", "author", "input_tokens", "bypass", "compass", "name"])
+def test_harmless_keys_keep_their_values(key):
+    assert not is_sensitive_key(key)
+    assert redact_data({key: True}) == {key: True}
 
 
 def test_logging_filter_redacts_formatted_args(caplog):

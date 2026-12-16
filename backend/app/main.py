@@ -8,7 +8,16 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import ai, analysis, health, integrations
+from app.api import (
+    ai,
+    analysis,
+    deployment,
+    health,
+    integrations,
+    planning,
+    testing,
+    validation,
+)
 from app.config import get_settings
 from app.security import audit as _audit  # noqa: F401  (registers audit immutability hooks)
 from app.security.redaction import install_log_redaction
@@ -29,6 +38,11 @@ def create_app() -> FastAPI:
     app.include_router(integrations.router)
     app.include_router(analysis.router)
     app.include_router(ai.router)
+    app.include_router(planning.router)
+    app.include_router(validation.router)
+    app.include_router(testing.router)
+    app.include_router(testing.status_router)
+    app.include_router(deployment.router)
     return app
 
 

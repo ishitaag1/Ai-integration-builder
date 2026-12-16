@@ -19,11 +19,57 @@ from typing import Any
 REDACTED = "[REDACTED]"
 
 # Keys whose values are always secret, wherever they appear in structured data.
-SENSITIVE_KEY_RE = re.compile(
-    r"(pass(word|wd)?|secret|token|api[_-]?key|authorization|auth|credential|private[_-]?key|"
-    r"client[_-]?secret|cookie|session)",
-    re.IGNORECASE,
+# Matched on whole words of the key ("api_key", "x-api-key", "accessToken"), so that
+# harmless keys such as "passed", "author" or "input_tokens" keep their values.
+SENSITIVE_KEY_WORDS = {
+    "password",
+    "passwd",
+    "pass",
+    "pwd",
+    "passphrase",
+    "secret",
+    "secrets",
+    "token",
+    "auth",
+    "authorization",
+    "credential",
+    "credentials",
+    "cookie",
+    "cookies",
+    "session",
+    "apikey",
+    "bearer",
+    "signature",
+    "privatekey",
+}
+# Matched anywhere in the key with separators removed ("clientsecret", "sessionid").
+SENSITIVE_KEY_FRAGMENTS = (
+    "apikey",
+    "privatekey",
+    "clientsecret",
+    "accesskey",
+    "secretkey",
+    "password",
+    "passwd",
+    "accesstoken",
+    "refreshtoken",
+    "authtoken",
+    "idtoken",
+    "session",
+    "cookie",
+    "credential",
 )
+_CAMEL = re.compile(r"([a-z0-9])([A-Z])")
+_SEPARATORS = re.compile(r"[^a-z0-9]+")
+
+
+def is_sensitive_key(key: str) -> bool:
+    words = [w for w in _SEPARATORS.split(_CAMEL.sub(r"\1_\2", key).lower()) if w]
+    joined = "".join(words)
+    return any(w in SENSITIVE_KEY_WORDS for w in words) or any(
+        f in joined for f in SENSITIVE_KEY_FRAGMENTS
+    )
+
 
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # Authorization: Bearer xxx / Basic xxx
@@ -83,7 +129,7 @@ def redact_data(value: Any, _depth: int = 0) -> Any:
         out: dict[str, Any] = {}
         for k, v in value.items():
             key = str(k)
-            if SENSITIVE_KEY_RE.search(key) and v not in (None, "", [], {}):
+            if is_sensitive_key(key) and v not in (None, "", [], {}):
                 out[key] = REDACTED
             else:
                 out[key] = redact_data(v, _depth + 1)

@@ -40,3 +40,60 @@ def client(engine) -> TestClient:
 
     with TestClient(create_app()) as c:
         yield c
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiters():
+    """Rate limiters are process-wide; start every test with empty windows."""
+    from app.api import deployment, planning, testing, validation
+
+    limiters = [
+        planning.pipeline_limiter,
+        validation.validation_limiter,
+        testing.testing_limiter,
+        deployment.deployment_limiter,
+    ]
+    for limiter in limiters:
+        limiter.reset()
+    yield
+    for limiter in limiters:
+        limiter.reset()
+
+
+@pytest.fixture()
+def scripted(client):
+    """Install a scripted AI provider (no network) and return it for inspection.
+
+    Call with a list of outputs (dicts/strings/AIError) or with an AIError to simulate a
+    provider that cannot be built (e.g. not configured).
+    """
+    from app.ai.base import AIError
+    from app.ai.service import StructuredGenerator
+    from app.api import ai as ai_api
+    from tests.test_ai_service import ScriptedProvider
+
+    def install(outputs_or_error):
+        provider = (
+            None if isinstance(outputs_or_error, AIError) else ScriptedProvider(outputs_or_error)
+        )
+
+        def factory(name=None):
+            if provider is None:
+                raise outputs_or_error
+            return StructuredGenerator(provider, max_validation_retries=1)
+
+        client.app.dependency_overrides[ai_api.get_generator_factory] = lambda: factory
+        return provider
+
+    yield install
+    client.app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def _release_registry(tmp_path, monkeypatch):
+    """Deployments publish into a per-test folder, never the developer's var/releases."""
+    from app.deployment import registry
+
+    root = tmp_path / "releases"
+    monkeypatch.setattr(registry, "release_root", lambda: root)
+    return root

@@ -21,3 +21,6 @@ Thumbs.db
 .vscode/
 .idea/
 *.egg-info/
+
+# Local release registry (step 7)
+backend/var/

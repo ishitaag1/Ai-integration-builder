@@ -1,0 +1,38 @@
+"""Command line: ``python -m __PACKAGE__ <category>`` prints records as JSON lines.
+
+Credentials come from environment variables (see ``.env.example``). Read-only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+
+__IMPORTS__
+
+FETCHERS = __FETCHERS__
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="__PACKAGE__", description=__doc__)
+    parser.add_argument("category", choices=sorted(FETCHERS))
+    parser.add_argument("--verbose", action="store_true")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING)
+    log = get_logger("cli")
+    try:
+        settings = Settings.from_env()
+        with ApiClient(settings) as client:
+            records = FETCHERS[args.category](client, settings)
+    except IntegrationError as exc:
+        log.error("%s: %s", exc.__class__.__name__, exc)
+        return 1
+    for record in records:
+        sys.stdout.write(json.dumps(record, default=str) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

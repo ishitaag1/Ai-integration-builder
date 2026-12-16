@@ -1,0 +1,61 @@
+{
+  "summary": "Read organization members and scheduled events from the Calendly API v2 using a bearer access token.",
+  "base_url": "https://api.calendly.com",
+  "auth_scheme": "oauth2",
+  "auth_config_keys": ["CALENDLY_ACCESS_TOKEN"],
+  "auth_reason": "Every selected endpoint documents the oauth2 security scheme, which is applied as an HTTP bearer token.",
+  "categories": [
+    {
+      "category": "users",
+      "supported": true,
+      "interpretation": "Members of the organization the access token belongs to.",
+      "basis": "documented",
+      "assumption_id": null,
+      "steps": [
+        {"step_id": "current_user", "endpoint_id": "users_get-current-user", "purpose": "Find the organization of the authenticated user.", "params": [], "collect_all_pages": false},
+        {"step_id": "memberships", "endpoint_id": "organizations_list-organization-memberships", "purpose": "List every membership of that organization.",
+         "params": [{"name": "organization", "source": "previous_step", "config_key": null, "from_step": "current_user", "from_field": "resource.current_organization", "value": null, "basis": "documented", "assumption_id": null, "reason": "The current user's organization URI identifies the organization."}],
+         "collect_all_pages": true}
+      ],
+      "output_fields": [
+        {"name": "user_uri", "from_step": "memberships", "source_field": "user.uri", "description": "Canonical user URI.", "basis": "documented", "assumption_id": null},
+        {"name": "name", "from_step": "memberships", "source_field": "user.name", "description": "Display name.", "basis": "documented", "assumption_id": null},
+        {"name": "email", "from_step": "memberships", "source_field": "user.email", "description": "Email address.", "basis": "documented", "assumption_id": null},
+        {"name": "role", "from_step": "memberships", "source_field": "role", "description": "Role in the organization.", "basis": "documented", "assumption_id": null},
+        {"name": "timezone", "from_step": "memberships", "source_field": "user.timezone", "description": "User time zone.", "basis": "documented", "assumption_id": null},
+        {"name": "created_at", "from_step": "memberships", "source_field": "created_at", "description": "When the membership was created.", "basis": "documented", "assumption_id": null}
+      ],
+      "limitations": []
+    },
+    {
+      "category": "usage",
+      "supported": true,
+      "interpretation": "Meetings scheduled in the organization, as a measure of product usage.",
+      "basis": "inferred",
+      "assumption_id": "A1",
+      "steps": [
+        {"step_id": "usage_current_user", "endpoint_id": "users_get-current-user", "purpose": "Find the organization of the authenticated user.", "params": [], "collect_all_pages": false},
+        {"step_id": "scheduled_events", "endpoint_id": "scheduledEvents_list-scheduled-events", "purpose": "List scheduled events of the organization.",
+         "params": [{"name": "organization", "source": "previous_step", "config_key": null, "from_step": "usage_current_user", "from_field": "resource.current_organization", "value": null, "basis": "documented", "assumption_id": null, "reason": "Limits events to the organization."}],
+         "collect_all_pages": true}
+      ],
+      "output_fields": [
+        {"name": "event_uri", "from_step": "scheduled_events", "source_field": "uri", "description": "Event URI.", "basis": "documented", "assumption_id": null},
+        {"name": "event_name", "from_step": "scheduled_events", "source_field": "name", "description": "Event name.", "basis": "documented", "assumption_id": null},
+        {"name": "status", "from_step": "scheduled_events", "source_field": "status", "description": "active or canceled.", "basis": "documented", "assumption_id": null},
+        {"name": "start_time", "from_step": "scheduled_events", "source_field": "start_time", "description": "Start time.", "basis": "documented", "assumption_id": null},
+        {"name": "end_time", "from_step": "scheduled_events", "source_field": "end_time", "description": "End time.", "basis": "documented", "assumption_id": null},
+        {"name": "event_type", "from_step": "scheduled_events", "source_field": "event_type", "description": "Event type URI.", "basis": "documented", "assumption_id": null}
+      ],
+      "limitations": ["Counts meetings, not seats or licences; the documentation describes no licence-usage endpoint."]
+    }
+  ],
+  "assumptions": [
+    {"id": "A1", "statement": "Usage is measured as scheduled events in the organization.", "why_needed": "The documentation has no endpoint that reports product usage directly.", "risk": "If usage should mean seats or logins, this data is the wrong measure."}
+  ],
+  "config_keys": [
+    {"name": "CALENDLY_ACCESS_TOKEN", "description": "OAuth access token or personal access token, sent as a bearer token.", "secret": true, "required": true}
+  ],
+  "documentation_gaps": ["No response examples are documented."],
+  "warnings": []
+}

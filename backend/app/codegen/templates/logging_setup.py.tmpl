@@ -1,0 +1,59 @@
+"""Logging with secret redaction.
+
+Every record passes through ``RedactingFilter``: configured credential values and common
+token formats are replaced with ``[REDACTED]`` before anything is written.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+
+LOGGER_NAME = "integration"
+
+_PATTERNS = [
+    re.compile(r"(?i)(bearer|basic)\s+[A-Za-z0-9._~+/=-]+"),
+    re.compile(
+        r"(?i)((?:api[_-]?key|token|secret|password|authorization)[\"']?\s*[:=]\s*[\"']?)[^\s\"',&]+"
+    ),
+]
+
+
+class RedactingFilter(logging.Filter):
+    def __init__(self, secrets: list[str] | None = None):
+        super().__init__()
+        self._secrets = [s for s in (secrets or []) if len(s) >= 4]
+
+    def add_secrets(self, secrets: list[str]) -> None:
+        self._secrets.extend(s for s in secrets if len(s) >= 4 and s not in self._secrets)
+
+    def redact(self, text: str) -> str:
+        for secret in self._secrets:
+            text = text.replace(secret, "[REDACTED]")
+        text = _PATTERNS[0].sub(lambda m: f"{m.group(1)} [REDACTED]", text)
+        return _PATTERNS[1].sub(lambda m: f"{m.group(1)}[REDACTED]", text)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        record.msg = self.redact(message)
+        record.args = None
+        return True
+
+
+_filter = RedactingFilter()
+
+
+def get_logger(name: str | None = None) -> logging.Logger:
+    logger = logging.getLogger(f"{LOGGER_NAME}.{name}" if name else LOGGER_NAME)
+    if _filter not in logger.filters:
+        logger.addFilter(_filter)
+    return logger
+
+
+def register_secrets(secrets: list[str]) -> None:
+    """Make sure these exact values never appear in log output."""
+    _filter.add_secrets(secrets)
+
+
+def redact(text: str) -> str:
+    return _filter.redact(text)
